@@ -177,6 +177,15 @@ body.nospeech .term svg{display:none}
 .ans.ok{border-color:var(--good);background:var(--good-soft)} .ans.ok span{color:var(--good)}
 .ans.no{border-color:var(--bad);background:var(--bad-soft)} .ans.no span{color:var(--bad)}
 @media (max-width:520px){.board{grid-template-columns:repeat(3,1fr)}}
+.autobar{position:relative;display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;padding:10px 12px;border-radius:10px;background:var(--good-soft);color:var(--good);font-weight:600;overflow:hidden}
+.autobar>span:not(.autofill){position:relative}
+.autobar .btn{position:relative;color:var(--good);border-color:var(--good);background:var(--surface)}
+.autofill{position:absolute;inset:auto 0 0 0;height:3px;background:var(--good);transform-origin:left;animation:autofill 1.2s linear forwards}
+@keyframes autofill{from{transform:scaleX(0)}to{transform:scaleX(1)}}
+@media (prefers-reduced-motion:reduce){.autofill{animation:none;transform:scaleX(1)}}
+.wrongbox{display:flex;flex-direction:column;gap:10px;padding:14px;border-radius:12px;border:1.5px solid var(--bad);background:var(--bad-soft)}
+.wrongbox>div:first-child{display:flex;flex-direction:column;gap:2px}
+.wrongbox b{color:var(--bad)}
 .toast{position:fixed;left:50%;bottom:calc(20px + env(safe-area-inset-bottom,0px));transform:translateX(-50%);background:var(--fg);color:var(--bg);padding:10px 16px;border-radius:99px;font-weight:600;font-size:.9rem;max-width:calc(100% - 32px)}
 .sync{font:500 .72rem var(--font-mono);color:var(--muted)}
 section{display:flex;flex-direction:column;gap:14px}
@@ -279,7 +288,7 @@ function lsSave(){try{localStorage.setItem(LS,JSON.stringify(state));}catch(e){}
 function save(){
   lsSave();
   if(!progRef) return;
-  const body={p:state.p,newDay:state.newDay,newPerDay:state.newPerDay,exams:state.exams||[],lastWrong:state.lastWrong||[]};
+  const body={p:state.p,newDay:state.newDay,newPerDay:state.newPerDay,exams:state.exams||[],wrongPool:state.wrongPool||[]};
   writing=writing.then(()=>progRef.set(body)).catch(()=>setSync("Couldn't save online, saved on this device"));
 }
 function saveDeck(){
@@ -299,7 +308,7 @@ async function connect(){
     const timer=setTimeout(()=>setSync("can't reach your saved progress yet"),10000);
     const [ps,ds]=await Promise.all([progRef.get(),deckRef.get()]);
     clearTimeout(timer);
-    if(ps.exists){const v=JSON.parse(JSON.stringify(ps.data())); state.p=v.p||{}; state.newDay=v.newDay||{d:"",n:0}; state.newPerDay=v.newPerDay||25; state.exams=v.exams||state.exams||[]; state.lastWrong=v.lastWrong||state.lastWrong||[];}
+    if(ps.exists){const v=JSON.parse(JSON.stringify(ps.data())); state.p=v.p||{}; state.newDay=v.newDay||{d:"",n:0}; state.newPerDay=v.newPerDay||25; state.exams=v.exams||state.exams||[]; state.wrongPool=v.wrongPool||v.lastWrong||state.wrongPool||[];}
     else if(Object.keys(state.p).length){save();}
     if(ds.exists){state.custom=JSON.parse(JSON.stringify(ds.data().cards||[]));}
     else if(state.custom.length){saveDeck();}
@@ -332,6 +341,11 @@ function grade(card, correct){
   return r;
 }
 
+const AUTO_MS=1200; let autoT=null;
+function cancelAuto(){ clearTimeout(autoT); autoT=null; }
+function autoBar(){ return `<div class="autobar" id="autoBar"><span class="autofill"></span><span>Correct, next question in a moment…</span><button class="btn ghost small" id="stayBtn">Stay here &amp; read why</button></div>`; }
+function wrongPool(){ return (state.wrongPool=(state.wrongPool||[]).filter(id=>allCards().some(c=>c.id===id))); }
+function markPool(id, ok){ const w=new Set(state.wrongPool||[]); if(ok) w.delete(id); else w.add(id); state.wrongPool=[...w]; }
 let practice=null; // {q:[ids], total, right, wrong}
 function startPractice(missedOnly, onlyIds, label){
   let ids=onlyIds||allCards().filter(c=>!missedOnly||(rec(c.id)&&rec(c.id)[4]>0)).map(c=>c.id);
@@ -460,15 +474,24 @@ function answer(card, ok, btn){
   } else r=grade(card,ok);
   const wait=r?r[0]-Date.now():0;
   const fig=card.fig&&FIG[card.fig]?`<div class="fig" aria-hidden="false">${FIG[card.fig]()}</div>`:"";
+  markPool(card.id, ok);
   $("res").innerHTML=`<div class="result">
-    <div class="verdict ${ok?"ok":"no"}">${ok?"Correct":"Not quite"} <span class="when">· ${practice?(again||"next card"):"back in "+fmtIn(wait)}</span></div>
-    ${ok?"":`<p class="expl">Answer: <strong>${esc(card.a)}</strong></p>`}
-    ${card.e?`<p class="expl">${esc(card.e)}</p>`:""}
-    ${fig}
-    <div class="row sticky-act"><button class="btn" id="next">Next question →</button></div></div>`;
-  $("next").onclick=()=>{answered=false; refresh(); $("study").scrollIntoView({block:"start"});};
-  $("next").focus({preventScroll:true});
-  $("res").scrollIntoView({behavior:"smooth",block:"nearest"});
+    <div class="verdict ${ok?"ok":"no"}">${ok?"✓ Correct":"✗ Wrong"} <span class="when">· ${practice?(again||"next card"):"back in "+fmtIn(wait)}</span></div>
+    ${ok?autoBar():""}
+    <div id="whyS" ${ok?"hidden":""}>
+      ${ok?"":`<p class="expl">Correct answer: <strong>${esc(card.a)}</strong></p>`}
+      ${card.e?`<p class="expl">${esc(card.e)}</p>`:""}
+      ${fig}
+    </div>
+    <div class="row sticky-act" id="nextRow" ${ok?"hidden":""}><button class="btn" id="next">Next question →</button></div></div>`;
+  $("next").onclick=()=>{cancelAuto(); answered=false; refresh(); $("study").scrollIntoView({block:"start"});};
+  if(ok){
+    cancelAuto(); autoT=setTimeout(()=>{ if(answered&&current===card&&!$("study").hidden) $("next").click(); },AUTO_MS);
+    $("stayBtn").onclick=()=>{cancelAuto(); $("autoBar").remove(); $("whyS").hidden=false; $("nextRow").hidden=false; $("res").scrollIntoView({behavior:"smooth",block:"nearest"});};
+  } else {
+    $("next").focus({preventScroll:true});
+    $("res").scrollIntoView({behavior:"smooth",block:"nearest"});
+  }
   const c=counts(); $("sDue").textContent=c.due; $("sLearn").textContent=c.learn; $("sNew").textContent=c.newToday; $("sKnown").textContent=c.known;
 }
 
@@ -745,18 +768,22 @@ function renderExamSetup(el){
     <div class="pace"><span class="pace-label">Number of questions</span><div class="seg" id="exSize">${sizes.map((v,i)=>`<button data-v="${v}" aria-pressed="${i===1||sizes.length===1?"true":"false"}">${v===total?"All "+v:v}</button>`).join("")}</div></div>
     <div class="pace"><span class="pace-label">Timer</span><div class="seg" id="exTime">
       <button data-v="1" aria-pressed="true">On · 1 min per question</button><button data-v="0" aria-pressed="false">Off</button></div></div>
-    <div class="row"><button class="btn" id="exStart">Start exam</button>${(state.lastWrong||[]).length?`<button class="btn ghost" id="exLast">Relearn ${state.lastWrong.length} wrong from last exam</button>`:""}</div>
+    <div class="row"><button class="btn" id="exStart">Start exam</button></div>
+    ${wrongPool().length?`<div class="wrongbox"><div><b>${wrongPool().length} wrong questions saved</b><span class="hint">Every question you miss lands here. Answer it right in a test and it leaves the list.</span></div>
+      <div class="row"><button class="btn" id="exWrong">Test my ${wrongPool().length} wrong questions</button><button class="btn ghost small" id="exLast">Relearn them as flashcards</button></div></div>`:""}
     ${hist.length?`<div class="say"><span class="say-h">Recent scores</span><div class="hist">${hist.map(h=>`<span class="hchip ${h.s>=PASS?"pass":"fail"}">${h.s}% <small>${h.n} q · ${h.d}</small></span>`).join("")}</div></div>`:""}
   </article>`;
   ["exSize","exTime"].forEach(id=>el.querySelectorAll("#"+id+" button").forEach(b=>b.onclick=()=>{el.querySelectorAll("#"+id+" button").forEach(x=>x.setAttribute("aria-pressed",x===b));}));
-  if($("exLast")) $("exLast").onclick=()=>startPractice(false, state.lastWrong.filter(id=>allCards().some(c=>c.id===id)), "Relearn wrong answers");
+  if($("exLast")) $("exLast").onclick=()=>startPractice(false, wrongPool(), "Relearn wrong answers");
+  if($("exWrong")) $("exWrong").onclick=()=>startExam(shuffle(allCards().filter(c=>wrongPool().includes(c.id))),false,"Wrong-questions test");
   $("exStart").onclick=()=>{
     const n=+el.querySelector("#exSize [aria-pressed=true]").dataset.v, timed=el.querySelector("#exTime [aria-pressed=true]").dataset.v==="1";
     startExam(shuffle(allCards().filter(c=>c.o&&c.o.length>1)).slice(0,n),timed);
   };
 }
-function startExam(cards,timed){
-  exam={qs:cards.map(c=>({c,opts:shuffle(c.o),pick:null,flag:false})),i:0,start:Date.now(),limit:timed?cards.length*60e3:0,done:false,showNav:false};
+function startExam(cards,timed,label){
+  cancelAuto();
+  exam={label:label||"",qs:cards.map(c=>({c,opts:shuffle(c.o),pick:null,flag:false})),i:0,start:Date.now(),limit:timed?cards.length*60e3:0,done:false,showNav:false};
   renderExam(); tickExam(); window.scrollTo({top:$("exam").offsetTop-8});
 }
 function tickExam(){
@@ -785,7 +812,7 @@ function scoreboard(){
 function renderExamQuestion(el){
   const q=exam.qs[exam.i], n=exam.qs.length, answeredN=exam.qs.filter(x=>x.pick!==null).length;
   el.innerHTML=`<div class="exbar">
-      <div class="exbar-top"><strong>Question ${exam.i+1} <span class="muted">of ${n}</span></strong>
+      <div class="exbar-top"><strong>${exam.label?`<span class="chip learning">${esc(exam.label)}</span> `:""}Question ${exam.i+1} <span class="muted">of ${n}</span></strong>
         <span class="clock" id="exClock" title="${exam.limit?"Time left":"Time used"}"></span></div>
       ${scoreboard()}
       <div class="prog"><i style="width:${answeredN/n*100}%"></i></div>
@@ -800,7 +827,8 @@ function renderExamQuestion(el){
         return `<button class="opt${cls}" data-v="${esc(o)}" ${q.pick!==null?"disabled":""}><span class="k">${"ABCD"[i]}</span><span>${esc(o)}${q.pick===o&&o!==q.c.a?" <small>(your answer)</small>":""}</span></button>`;}).join("")}</div>
       ${q.pick!==null?`<div class="result" id="exRes">
         <div class="verdict ${q.pick===q.c.a?"ok":"no"}">${q.pick===q.c.a?"✓ Correct":"✗ Wrong"}</div>
-        ${whyBlock(q.c,q.pick)}</div>`:""}
+        ${q.pick===q.c.a&&q.auto?autoBar():""}
+        <div id="whyE" ${q.pick===q.c.a&&q.auto?"hidden":""}>${whyBlock(q.c,q.pick)}</div></div>`:""}
       <div class="exnav sticky-act">
         <button class="btn ghost" id="exPrev" ${exam.i===0?"disabled":""}>← Back</button>
         ${exam.i<n-1?`<button class="btn" id="exNext">${q.pick===null?"Skip →":"Next →"}</button>`:`<button class="btn" id="exReview">Review & submit</button>`}
@@ -811,8 +839,18 @@ function renderExamQuestion(el){
       <p class="hint">Filled = answered · orange dot = flagged</p>`:""}
     <div class="row"><button class="btn ghost small danger" id="exQuit">Quit exam</button></div>`;
   tickExam();
-  el.querySelectorAll(".opt").forEach(b=>b.onclick=()=>{ if(q.pick!==null) return; q.pick=b.dataset.v; renderExamQuestion(el);
-    const r=$("exRes"); if(r) r.scrollIntoView({behavior:"smooth",block:"nearest"}); });
+  el.querySelectorAll(".opt").forEach(b=>b.onclick=()=>{ if(q.pick!==null) return; q.pick=b.dataset.v;
+    const ok=q.pick===q.c.a; markPool(q.c.id, ok); save(); q.auto=ok;
+    renderExamQuestion(el);
+    if(ok){
+      const at=exam.i, last=at===exam.qs.length-1;
+      cancelAuto(); autoT=setTimeout(()=>{ if(!exam||exam.done||exam.i!==at||$("exam").hidden) return; q.auto=false;
+        if(!last) goQ(at+1);
+        else if(exam.qs.every(x=>x.pick!==null)) submitExam(false);
+        else renderExamQuestion(el); },AUTO_MS);
+    } else { const r=$("exRes"); if(r) r.scrollIntoView({behavior:"smooth",block:"nearest"}); }
+  });
+  if($("stayBtn")) $("stayBtn").onclick=()=>{cancelAuto(); q.auto=false; renderExamQuestion(el); const r=$("exRes"); if(r) r.scrollIntoView({behavior:"smooth",block:"nearest"});};
   $("readQ").onclick=e=>say(q.c.q+" "+q.opts.map((o,i)=>"ABCD"[i]+". "+o+".").join(" "),false,e.currentTarget);
   el.querySelectorAll(".term").forEach(b=>b.onclick=()=>say(b.dataset.say,true,b));
   $("exFlag").onclick=()=>{q.flag=!q.flag; renderExamQuestion(el);};
@@ -824,7 +862,7 @@ function renderExamQuestion(el){
   $("exQuit").onclick=()=>{$("exQuit").outerHTML=`<span class="row"><span class="hint">Quit and lose this attempt?</span><button class="btn small" id="exQuitY" style="background:var(--bad)">Quit</button><button class="btn ghost small" id="exQuitN">Keep going</button></span>`;
     $("exQuitY").onclick=()=>{exam=null;clearInterval(examTimer);renderExam();}; $("exQuitN").onclick=()=>renderExamQuestion(el);};
 }
-function goQ(i){ if(i<0||i>=exam.qs.length) return; if(speakingBtn) stopSpeech(); exam.i=i; renderExamQuestion($("exam")); $("exam").scrollIntoView({block:"start"}); }
+function goQ(i){ if(i<0||i>=exam.qs.length) return; cancelAuto(); exam.qs.forEach(x=>x.auto=false); if(speakingBtn) stopSpeech(); exam.i=i; renderExamQuestion($("exam")); $("exam").scrollIntoView({block:"start"}); }
 function confirmSubmit(el){
   const un=exam.qs.filter(x=>x.pick===null).length, fl=exam.qs.filter(x=>x.flag).length;
   el.querySelector(".exnav").outerHTML=`<div class="card" style="gap:10px;background:var(--bg)">
@@ -839,7 +877,7 @@ function submitExam(timeUp){
   clearInterval(examTimer);
   exam.done=true; exam.timeUp=timeUp; exam.used=Date.now()-exam.start; exam.filter="missed";
   const right=exam.qs.filter(x=>x.pick===x.c.a).length; exam.score=Math.round(right/exam.qs.length*100); exam.right=right;
-  state.lastWrong=exam.qs.filter(x=>x.pick!==x.c.a).map(x=>x.c.id);
+  exam.qs.filter(x=>x.pick===null).forEach(x=>markPool(x.c.id,false));
   state.exams=(state.exams||[]).concat([{d:new Date().toLocaleDateString(undefined,{month:"short",day:"numeric"}),s:exam.score,n:exam.qs.length}]).slice(-20);
   save(); renderExam(); $("exam").scrollIntoView({block:"start"});
 }
@@ -856,8 +894,8 @@ function renderExamResults(el){
         <ol class="wronglist">${missed.map(x=>`<li><a href="#wq${exam.qs.indexOf(x)}">${esc(x.c.q)}</a><span>→ <b>${esc(x.c.a)}</b></span></li>`).join("")}</ol></div>`:""}
       <div class="say"><span class="say-h">By topic</span>
         <div class="topics">${Object.entries(by).sort((a,b)=>a[1][0]/a[1][1]-b[1][0]/b[1][1]).map(([t,[r,c]])=>{const p=Math.round(r/c*100);return `<div class="trow"><span>${esc(t)}</span><span class="tbar"><i style="width:${p}%" class="${p>=PASS?"ok":"no"}"></i></span><b>${r}/${c}</b></div>`;}).join("")}</div></div>
-      <div class="row">${missed.length?`<button class="btn" id="exDrill">Relearn my ${missed.length} wrong answers now</button><button class="btn ghost" id="exRetake">Retake wrong ones as a test</button>`:""}<button class="btn ghost" id="exNew">New exam</button></div>
-      ${missed.length?`<p class="hint">Relearn goes through each wrong question until you get it right. They also come back in Study 10 minutes later so they stick.</p>`:""}
+      <div class="row">${missed.length?`<button class="btn" id="exRetake">Test again on my ${missed.length} wrong questions</button><button class="btn ghost" id="exDrill">Relearn them as flashcards</button>`:""}<button class="btn ghost" id="exNew">New exam</button></div>
+      ${missed.length?`<p class="hint">"Test again" gives you a new test with only these wrong questions. Repeat it until you get them all right. Each wrong question is also saved to your list in the Exam tab.</p>`:`<p class="hint">Every answer was correct.</p>`}
     </article>
     <div class="row"><span class="pace-label">Review</span><div class="seg" id="exFilt"><button data-v="missed" aria-pressed="${exam.filter==="missed"}">Missed (${missed.length})</button><button data-v="all" aria-pressed="${exam.filter==="all"}">All ${n}</button></div></div>
     <div class="review">${list.length?list.map(x=>{const ok=x.pick===x.c.a, i=exam.qs.indexOf(x);
@@ -873,7 +911,7 @@ function renderExamResults(el){
   el.querySelectorAll(".wronglist a").forEach(a=>a.onclick=e=>{e.preventDefault(); exam.filter="missed"; const id=a.getAttribute("href").slice(1); renderExamResults(el); const t=$(id); if(t) t.scrollIntoView({behavior:"smooth",block:"start"});});
   el.querySelectorAll(".rv .term").forEach(b=>b.onclick=()=>say(b.dataset.say,true,b));
   $("exNew").onclick=()=>{exam=null; renderExam();};
-  if($("exRetake")) $("exRetake").onclick=()=>startExam(shuffle(missed.map(x=>x.c)),!!exam.limit);
+  if($("exRetake")) $("exRetake").onclick=()=>startExam(shuffle(missed.map(x=>x.c)),false,"Wrong-questions test");
   if($("exDrill")) $("exDrill").onclick=()=>{
     const now=Date.now();
     missed.forEach(x=>{const r=state.p[x.c.id]||[now,0,0,0,0]; state.p[x.c.id]=[now,0,Math.max(1,r[2]),r[3]+1,r[4]+1];});
