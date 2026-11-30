@@ -186,6 +186,13 @@ body.nospeech .term svg{display:none}
 .wrongbox{display:flex;flex-direction:column;gap:10px;padding:14px;border-radius:12px;border:1.5px solid var(--bad);background:var(--bad-soft)}
 .wrongbox>div:first-child{display:flex;flex-direction:column;gap:2px}
 .wrongbox b{color:var(--bad)}
+.decks{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}
+.decks button{appearance:none;display:flex;flex-direction:column;align-items:flex-start;gap:2px;padding:10px 12px;border-radius:12px;border:1.5px solid var(--line);background:var(--surface);color:var(--fg);font:700 .95rem var(--font-display);text-align:left;cursor:pointer;min-width:0}
+.decks button small{font:500 .72rem var(--font-mono);color:var(--muted)}
+.decks button[aria-pressed="true"]{border-color:var(--accent);background:var(--accent-soft);color:var(--accent)}
+.star{appearance:none;border:1px solid var(--line);background:var(--surface);color:var(--muted);border-radius:99px;padding:3px 10px;font:600 .75rem var(--font-body);cursor:pointer;white-space:nowrap}
+.star[aria-pressed="true"]{color:var(--warn);border-color:var(--warn);background:color-mix(in srgb,var(--warn) 12%,transparent)}
+.item{grid-template-columns:1fr auto auto}
 .toast{position:fixed;left:50%;bottom:calc(20px + env(safe-area-inset-bottom,0px));transform:translateX(-50%);background:var(--fg);color:var(--bg);padding:10px 16px;border-radius:99px;font-weight:600;font-size:.9rem;max-width:calc(100% - 32px)}
 .sync{font:500 .72rem var(--font-mono);color:var(--muted)}
 section{display:flex;flex-direction:column;gap:14px}
@@ -197,8 +204,9 @@ section{display:flex;flex-direction:column;gap:14px}
 <div class="wrap">
   <header>
     <h1>Cosmetology Board Deck</h1>
-    <p class="sub">Georgia exam practice · <span id="sync" class="sync">loading progress…</span></p>
+    <p class="sub"><span id="deckSub">Practice 132</span> · <span id="sync" class="sync">loading progress…</span></p>
   </header>
+  <div class="decks" id="decks" role="group" aria-label="Question set"></div>
 
   <div id="studyTop" style="display:flex;flex-direction:column;gap:18px">
   <div class="stats" aria-label="Deck summary">
@@ -233,7 +241,7 @@ section{display:flex;flex-direction:column;gap:14px}
   <section id="browse" hidden>
     <input type="search" id="search" placeholder="Search questions and answers">
     <div class="row"><select id="filter" aria-label="Filter">
-      <option value="all">All cards</option><option value="new">New</option><option value="learning">Relearning</option><option value="review">Learned</option><option value="hard">Missed at least once</option>
+      <option value="all">All cards</option><option value="new">New</option><option value="learning">Relearning</option><option value="review">Learned</option><option value="hard">Missed at least once</option><option value="star">★ Saved to my list</option>
     </select></div>
     <div id="list" class="list"></div>
   </section>
@@ -276,9 +284,11 @@ section{display:flex;flex-direction:column;gap:14px}
 
 <script>
 const BASE = /*__CARDS__*/[];
+const GA = /*__GA__*/[];
+const DECKS=[["ga132","Practice 132"],["ga639","Georgia 639"],["mine","My study list"]];
 const MIN = 60e3, DAY = 864e5, ALL = 9999;
 const LS = "cos-deck-v1";
-let state = {p:{}, newDay:{d:"",n:0}, newPerDay:25, custom:[]};
+let state = {p:{}, newDay:{d:"",n:0}, newPerDay:25, custom:[], deck:"ga132", star:[], newDays:{}};
 let db=null, progRef=null, deckRef=null, writing=Promise.resolve();
 let current=null, answered=false, tickTimer=null;
 
@@ -288,7 +298,7 @@ function lsSave(){try{localStorage.setItem(LS,JSON.stringify(state));}catch(e){}
 function save(){
   lsSave();
   if(!progRef) return;
-  const body={p:state.p,newDay:state.newDay,newPerDay:state.newPerDay,exams:state.exams||[],wrongPool:state.wrongPool||[]};
+  const body={p:state.p,newDay:state.newDay,newPerDay:state.newPerDay,exams:state.exams||[],wrongPool:state.wrongPool||[],deck:state.deck,star:state.star||[],newDays:state.newDays||{}};
   writing=writing.then(()=>progRef.set(body)).catch(()=>setSync("Couldn't save online, saved on this device"));
 }
 function saveDeck(){
@@ -308,7 +318,7 @@ async function connect(){
     const timer=setTimeout(()=>setSync("can't reach your saved progress yet"),10000);
     const [ps,ds]=await Promise.all([progRef.get(),deckRef.get()]);
     clearTimeout(timer);
-    if(ps.exists){const v=JSON.parse(JSON.stringify(ps.data())); state.p=v.p||{}; state.newDay=v.newDay||{d:"",n:0}; state.newPerDay=v.newPerDay||25; state.exams=v.exams||state.exams||[]; state.wrongPool=v.wrongPool||v.lastWrong||state.wrongPool||[];}
+    if(ps.exists){const v=JSON.parse(JSON.stringify(ps.data())); state.p=v.p||{}; state.newDay=v.newDay||{d:"",n:0}; state.newPerDay=v.newPerDay||25; state.exams=v.exams||state.exams||[]; state.wrongPool=v.wrongPool||v.lastWrong||state.wrongPool||[]; if(v.deck) state.deck=v.deck; state.star=v.star||state.star||[]; state.newDays=v.newDays||state.newDays||{}; renderDecks();}
     else if(Object.keys(state.p).length){save();}
     if(ds.exists){state.custom=JSON.parse(JSON.stringify(ds.data().cards||[]));}
     else if(state.custom.length){saveDeck();}
@@ -318,7 +328,40 @@ async function connect(){
 }
 
 /* ---------- deck + scheduling ---------- */
-function allCards(){return BASE.concat(state.custom);}
+function everyCard(){return BASE.concat(state.custom,GA);}
+let _cache={k:"",v:[]};
+function allCards(){
+  const k=state.deck+"|"+state.custom.length+"|"+(state.deck==="mine"?(state.star||[]).join(","):"");
+  if(_cache.k===k) return _cache.v;
+  const v=state.deck==="ga639"?GA:state.deck==="mine"?everyCard().filter(c=>(state.star||[]).includes(c.id)):BASE.concat(state.custom);
+  _cache={k,v}; return v;
+}
+function deckName(id){return (DECKS.find(d=>d[0]===(id||state.deck))||DECKS[0])[1];}
+function deckCount(id){return id==="ga639"?GA.length:id==="mine"?(state.star||[]).length:BASE.length+state.custom.length;}
+function renderDecks(){
+  $("decks").innerHTML=DECKS.map(([id,n])=>`<button data-d="${id}" aria-pressed="${state.deck===id}">${id==="mine"?"★ ":""}${n}<small>${deckCount(id)} questions</small></button>`).join("");
+  $("decks").querySelectorAll("button").forEach(b=>b.onclick=()=>setDeck(b.dataset.d));
+  $("deckSub").textContent=deckName();
+}
+function setDeck(id){
+  if(id===state.deck) return;
+  cancelAuto(); if(speakingBtn) stopSpeech();
+  state.newDays=state.newDays||{}; state.newDays[state.deck]=state.newDay;
+  state.deck=id; state.newDay=state.newDays[id]||{d:"",n:0};
+  exam=null; practice=null; answered=false; clearInterval(examTimer);
+  save(); renderDecks(); refresh();
+  if(!$("exam").hidden) renderExam();
+  toast("Now studying: "+deckName());
+}
+function isStar(id){return (state.star||[]).includes(id);}
+function starBtn(id){return `<button class="star" data-id="${id}" aria-pressed="${isStar(id)}" title="Save to My study list">${isStar(id)?"★ Saved":"☆ Save"}</button>`;}
+document.addEventListener("click",e=>{
+  const b=e.target.closest(".star"); if(!b) return;
+  const id=b.dataset.id, on=!isStar(id);
+  state.star=on?(state.star||[]).concat(id):(state.star||[]).filter(x=>x!==id);
+  document.querySelectorAll(`.star[data-id="${id}"]`).forEach(x=>{x.setAttribute("aria-pressed",on);x.textContent=on?"★ Saved":"☆ Save";});
+  save(); renderDecks(); toast(on?"Saved to My study list":"Removed from My study list");
+});
 function today(){const d=new Date();return d.getFullYear()+"-"+(d.getMonth()+1)+"-"+d.getDate();}
 function rec(id){return state.p[id];} // [due, ivlDays, wrongStreak, reps, lapses]
 function status(id){const r=rec(id); if(!r) return "new"; return r[1]>0?"review":"learning";}
@@ -344,7 +387,7 @@ function grade(card, correct){
 const AUTO_MS=1200; let autoT=null;
 function cancelAuto(){ clearTimeout(autoT); autoT=null; }
 function autoBar(){ return `<div class="autobar" id="autoBar"><span class="autofill"></span><span>Correct, next question in a moment…</span><button class="btn ghost small" id="stayBtn">Stay here &amp; read why</button></div>`; }
-function wrongPool(){ return (state.wrongPool=(state.wrongPool||[]).filter(id=>allCards().some(c=>c.id===id))); }
+function wrongPool(){ const ids=new Set(allCards().map(c=>c.id)); return (state.wrongPool||[]).filter(id=>ids.has(id)); }
 function markPool(id, ok){ const w=new Set(state.wrongPool||[]); if(ok) w.delete(id); else w.add(id); state.wrongPool=[...w]; }
 let practice=null; // {q:[ids], total, right, wrong}
 function startPractice(missedOnly, onlyIds, label){
@@ -409,8 +452,12 @@ function refresh(){
   if(!$("browse").hidden) renderList();
 }
 
+function emptyMine(el){
+  el.innerHTML=`<div class="card empty"><h2>My study list is empty</h2><p class="hint">Tap <b>☆ Save</b> on any question, in Practice 132 or Georgia 639, during Study, Exam or in All cards. Saved questions collect here so you can study and test them on their own.</p></div>`;
+}
 function renderStudy(){
   clearInterval(tickTimer);
+  if(!allCards().length){ emptyMine($("study")); return; }
   const el=$("study"); current=nextCard(); answered=false;
   if(!current){
     const s=soonest(), wait=s-Date.now();
@@ -439,7 +486,7 @@ function showCard(card){
   const el=$("study");
   const hasOpts=card.o&&card.o.length>1;
   el.innerHTML=pb+`<article class="card">
-    <div class="meta"><span class="chip ${st}">${label}</span><span>${r&&r[4]?"Missed "+r[4]+"×":""}${card.src?" · "+esc(card.src):""}</span></div>
+    <div class="meta"><span class="chip ${st}">${label}</span><span class="row" style="gap:8px"><span>${r&&r[4]?"Missed "+r[4]+"× · ":""}${card.src?esc(card.src):""}</span>${starBtn(card.id)}</span></div>
     <div class="qrow"><h2 class="q">${esc(card.q)}</h2>
       <button class="spk round" id="readQ" aria-label="Read the question and choices aloud" aria-pressed="false" title="Read aloud">${ICON_SPK}</button></div>
     ${termsHTML(card)}
@@ -586,11 +633,12 @@ function renderList(){
     if(q&&!(c.q+" "+c.a).toLowerCase().includes(q)) return false;
     const st=status(c.id);
     if(f==="hard") return rec(c.id)&&rec(c.id)[4]>0;
+    if(f==="star") return isStar(c.id);
     return f==="all"||f===st;
   });
   $("list").innerHTML=rows.length?rows.map(c=>{const r=rec(c.id), st=status(c.id);
     const when=!r?"new":r[0]<=now?"due now":"in "+fmtIn(r[0]-now);
-    return `<div class="item"><span class="iq">${esc(c.q)}</span><span class="idue">${when}${r&&r[4]?" · missed "+r[4]+"×":""}</span><span class="ia">${esc(c.a)}</span></div>`;}).join("")
+    return `<div class="item"><span class="iq">${esc(c.q)}</span><span class="idue">${when}${r&&r[4]?" · missed "+r[4]+"×":""}</span><span class="ia">${esc(c.a)}</span><span>${starBtn(c.id)}</span></div>`;}).join("")
     :`<p class="hint">No cards match.</p>`;
 }
 $("search").oninput=renderList; $("filter").onchange=renderList;
@@ -759,9 +807,10 @@ function renderExam(){
   renderExamQuestion(el);
 }
 function renderExamSetup(el){
+  if(!allCards().length){ emptyMine(el); return; }
   const total=allCards().filter(c=>c.o&&c.o.length>1).length;
   const sizes=[25,50,100,total].filter((v,i,a)=>v<=total&&a.indexOf(v)===i);
-  const hist=(state.exams||[]).slice(-5).reverse();
+  const hist=(state.exams||[]).filter(h=>(h.k||"ga132")===state.deck).slice(-5).reverse();
   el.innerHTML=`<article class="card">
     <h2 class="q">Practice exam</h2>
     <p class="hint">Questions come in random order. After each answer you see right away whether it's right or wrong, with the reason and a picture. The scoreboard keeps count of correct, wrong and how many more you need for ${PASS}%. At the end you get a list of every wrong question to relearn.</p>
@@ -818,7 +867,7 @@ function renderExamQuestion(el){
       <div class="prog"><i style="width:${answeredN/n*100}%"></i></div>
     </div>
     <article class="card">
-      <div class="meta"><span class="chip">${esc(topicOf(q.c))}</span>
+      <div class="meta"><span class="row" style="gap:6px"><span class="chip">${esc(topicOf(q.c))}</span>${starBtn(q.c.id)}</span>
         <button class="btn ghost small flag" id="exFlag" aria-pressed="${q.flag}">${q.flag?"⚑ Flagged":"⚐ Flag for review"}</button></div>
       <div class="qrow"><h2 class="q">${esc(q.c.q)}</h2>
         <button class="spk round" id="readQ" aria-label="Read the question and choices aloud" aria-pressed="false">${ICON_SPK}</button></div>
@@ -878,7 +927,7 @@ function submitExam(timeUp){
   exam.done=true; exam.timeUp=timeUp; exam.used=Date.now()-exam.start; exam.filter="missed";
   const right=exam.qs.filter(x=>x.pick===x.c.a).length; exam.score=Math.round(right/exam.qs.length*100); exam.right=right;
   exam.qs.filter(x=>x.pick===null).forEach(x=>markPool(x.c.id,false));
-  state.exams=(state.exams||[]).concat([{d:new Date().toLocaleDateString(undefined,{month:"short",day:"numeric"}),s:exam.score,n:exam.qs.length}]).slice(-20);
+  state.exams=(state.exams||[]).concat([{d:new Date().toLocaleDateString(undefined,{month:"short",day:"numeric"}),s:exam.score,n:exam.qs.length,k:state.deck}]).slice(-40);
   save(); renderExam(); $("exam").scrollIntoView({block:"start"});
 }
 function renderExamResults(el){
@@ -900,7 +949,7 @@ function renderExamResults(el){
     <div class="row"><span class="pace-label">Review</span><div class="seg" id="exFilt"><button data-v="missed" aria-pressed="${exam.filter==="missed"}">Missed (${missed.length})</button><button data-v="all" aria-pressed="${exam.filter==="all"}">All ${n}</button></div></div>
     <div class="review">${list.length?list.map(x=>{const ok=x.pick===x.c.a, i=exam.qs.indexOf(x);
       return `<article class="card rv ${ok?"ok":"no"}" id="wq${i}">
-        <div class="meta"><span class="chip ${ok?"review":"learning"}">${ok?"Correct":"Missed"} · Q${i+1}</span><span>${esc(topicOf(x.c))}</span></div>
+        <div class="meta"><span class="chip ${ok?"review":"learning"}">${ok?"Correct":"Missed"} · Q${i+1}</span>${starBtn(x.c.id)}</div>
         <h3 class="q">${esc(x.c.q)}</h3>
         <div class="opts">${x.opts.map((o,j)=>`<div class="opt ${o===x.c.a?"right":o===x.pick?"wrong":"dim"}"><span class="k">${"ABCD"[j]}</span><span>${esc(o)}${o===x.pick?" <small>(your answer)</small>":""}</span></div>`).join("")}</div>
         ${x.pick===null?`<p class="expl" style="color:var(--bad)">Not answered.</p>`:""}
@@ -1074,6 +1123,6 @@ lash(){
 };
 
 /* ---------- boot ---------- */
-syncSpeechUI(); lsLoad(); refresh(); connect(); connectSpeech();
+syncSpeechUI(); lsLoad(); if(!DECKS.some(d=>d[0]===state.deck)) state.deck="ga132"; renderDecks(); refresh(); connect(); connectSpeech();
 setInterval(()=>{ if(!answered && $("study").querySelector(".empty")) return; const c=counts(); $("sDue").textContent=c.due; },30000);
 </script>

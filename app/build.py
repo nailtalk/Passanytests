@@ -12,6 +12,7 @@ for i, (c, (expl, fig)) in enumerate(zip(cards, E), 1):
     if fig: d["fig"] = fig
     out.append(d)
 tpl = (root / "app/template.html").read_text()
-html = tpl.replace("/*__CARDS__*/[]", json.dumps(out, ensure_ascii=False))
+ga = (root / "data/ga639.json").read_text()
+html = tpl.replace("/*__CARDS__*/[]", json.dumps(out, ensure_ascii=False)).replace("/*__GA__*/[]", ga)
 (root / "app/index.html").write_text(html)
 print(len(out), "cards,", len(html) // 1024, "KB")
